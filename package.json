@@ -1,0 +1,13 @@
+{
+  "name": "training-platform",
+  "version": "0.1.0",
+  "description": "Reverse-Zoom training platform: shared Ollama + screen viewing + chat over LAN/Tailscale",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

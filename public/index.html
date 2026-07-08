@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Training Platform</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="gate" id="gate">
+    <div class="card">
+      <h1>Join the session</h1>
+      <p class="muted">Enter your name so your instructor can find your screen.</p>
+      <input id="nameInput" placeholder="Your name" autocomplete="name" />
+      <button class="primary" id="joinBtn">Join</button>
+      <p class="muted" style="font-size:12px">Any device works for lessons &amp; chat. Screen sharing usually needs a <b>laptop or desktop</b>, but you're welcome to try from anything.</p>
+    </div>
+  </div>
+
+  <div class="app" id="app" hidden>
+    <div class="topbar">
+      <span class="brand">Training Platform</span>
+      <span class="pill" id="youPill">—</span>
+      <span class="pill" id="sharePill">not sharing</span>
+      <span style="flex:1"></span>
+      <button id="lessonsBtn">Lessons</button>
+      <button id="reshareBtn" hidden>Re-share screen</button>
+    </div>
+
+    <div class="stage">
+      <iframe id="stageFrame" title="lesson" allow="clipboard-read; clipboard-write"></iframe>
+
+      <!-- Step 1 after joining: share your screen -->
+      <div class="overlay" id="shareStep">
+        <div class="step-card">
+          <div class="step-num">Step 1</div>
+          <h1>Share your screen</h1>
+          <p class="muted" id="shareWhy">So your instructor can see your work and help you.</p>
+          <button class="primary big" id="shareBtn">Share my screen</button>
+          <p class="muted" id="shareHint" style="font-size:13px">Your browser will ask which screen or window to share. Pick <b>Entire Screen</b> so everything you do is visible.</p>
+          <button class="link" id="skipShare">Skip for now — just browse lessons</button>
+        </div>
+      </div>
+
+      <!-- Step 2: pick a lesson -->
+      <div class="overlay menu" id="menu" hidden>
+        <div class="menu-inner">
+          <h1>Choose a lesson</h1>
+          <p class="muted">Click one to launch it. It runs right here and connects to the instructor's LLM.</p>
+          <div id="lessonList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar">
+      <h2>Chat</h2>
+      <div class="chat-log" id="chatLog"></div>
+      <div class="chat-input">
+        <input id="chatInput" placeholder="Message…" />
+        <button id="sendBtn">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/client.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+{
+  "title": "Hello, Grok (cloud)",
+  "description": "Same idea as Hello Ollama, but the model runs in xAI's cloud. The API key stays hidden on the instructor's server."
+}

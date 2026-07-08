@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instructor Console</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="console">
+    <div class="topbar">
+      <span class="brand">Instructor Console</span>
+      <span class="pill" id="countPill">0 students</span>
+      <span class="pill" id="queuePill" hidden></span>
+      <span style="flex:1"></span>
+      <input id="nameInput" value="Instructor" style="width:150px" />
+    </div>
+
+    <div class="grid" id="grid">
+      <div class="empty" id="emptyMsg">Waiting for students to join and share their screens…</div>
+    </div>
+
+    <div class="sidebar">
+      <h2>Chat &amp; activity</h2>
+      <div class="chat-log" id="chatLog"></div>
+      <div class="chat-input">
+        <input id="chatInput" placeholder="Message everyone…" />
+        <button id="sendBtn">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/console.js"></script>
+</body>
+</html>
