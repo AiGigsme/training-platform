@@ -48,6 +48,23 @@
     const GROK = '/grok/v1';
     const $ = (id) => document.getElementById(id);
 
+    // Model names come from the server — render them as text, never innerHTML.
+    function setModels(list, emptyLabel) {
+      const sel = $('model');
+      sel.textContent = '';
+      if (!list.length) {
+        const o = document.createElement('option');
+        o.textContent = emptyLabel;
+        sel.appendChild(o);
+        return;
+      }
+      for (const m of list) {
+        const o = document.createElement('option');
+        o.textContent = m;
+        sel.appendChild(o);
+      }
+    }
+
     async function loadModels() {
       $('status').textContent = 'Connecting to the cloud model…';
       $('status').className = 'status';
@@ -56,10 +73,10 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
         const data = await res.json();
         const models = (data.data || []).map((m) => m.id);
-        $('model').innerHTML = models.length ? models.map((m) => `<option>${m}</option>`).join('') : '<option>no models</option>';
+        setModels(models, 'no models');
         $('status').textContent = `Connected — ${models.length} model(s).`;
       } catch (e) {
-        $('model').innerHTML = '<option>unavailable</option>';
+        setModels([], 'unavailable');
         $('status').className = 'status err';
         $('status').textContent = 'Failed: ' + (e && e.message ? e.message : e);
       }

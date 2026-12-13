@@ -47,6 +47,23 @@
     const OLLAMA = '/ollama';
     const $ = (id) => document.getElementById(id);
 
+    // Model names come from the server — render them as text, never innerHTML.
+    function setModels(list, emptyLabel) {
+      const sel = $('model');
+      sel.textContent = '';
+      if (!list.length) {
+        const o = document.createElement('option');
+        o.textContent = emptyLabel;
+        sel.appendChild(o);
+        return;
+      }
+      for (const m of list) {
+        const o = document.createElement('option');
+        o.textContent = m;
+        sel.appendChild(o);
+      }
+    }
+
     async function loadModels() {
       $('status').textContent = 'Checking the instructor\'s LLM…';
       $('status').className = 'status';
@@ -55,9 +72,7 @@
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         const models = (data.models || []).map((m) => m.name);
-        $('model').innerHTML = models.length
-          ? models.map((m) => `<option>${m}</option>`).join('')
-          : '<option>no models pulled yet</option>';
+        setModels(models, 'no models pulled yet');
         // Default to a small, fast, non-"thinking" model so the demo responds
         // quickly. Big models (e.g. 30B) can take a minute to cold-load.
         const preferred = ['llama3:latest', 'phi4-mini:latest', 'mistral:latest', 'gemma4:latest', 'qwen3:8b'];
@@ -65,7 +80,7 @@
         if (pick) $('model').value = pick;
         $('status').textContent = models.length ? `Connected — ${models.length} model(s) available.` : 'Connected, but no models are installed on the host yet.';
       } catch (e) {
-        $('model').innerHTML = '<option>unavailable</option>';
+        setModels([], 'unavailable');
         $('status').className = 'status err';
         $('status').textContent = 'Could not reach the LLM yet. The instructor may not have started Ollama (Phase 2).';
       }
