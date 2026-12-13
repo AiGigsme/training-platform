@@ -7,6 +7,15 @@ one click to share the screen. Built to extend to remote friends over a
 private [Tailscale](https://tailscale.com) network. Runs as a single Node
 process with one dependency (`ws`).
 
+## Screenshots
+
+| Student join screen | Instructor console (empty session) |
+|---|---|
+| ![Student join screen](assets/student-join.jpg) | ![Instructor console](assets/instructor-console.jpg) |
+
+*Static renders of the real UI (no live session or backend attached). In a
+live session the console grid fills with one tile per student screen.*
+
 ## Quick start
 
 Requirements:
