@@ -568,6 +568,14 @@ const wss = new WebSocketServer({ server });
 let nextId = 1;
 const peers = new Map(); // id -> { ws, role, name, sharing, canShare }
 
+// Chat backlog: last N messages replayed to late joiners in the welcome
+// payload, so an instructor/student joining mid-session sees context instead
+// of an empty log. In-memory only (cleared on restart); each entry carries a
+// monotonic seq so clients can de-dupe replays across reconnects.
+const CHAT_BACKLOG_MAX = 50;
+const chatBacklog = [];
+let chatSeq = 0;
+
 // Display label for the roster/chat: when two connected peers share a name,
 // suffix with #id so the instructor can tell their tiles apart.
 function labelOf(id, p) {
@@ -618,7 +626,7 @@ wss.on('connection', (ws, req) => {
         // console distinguish "phone that cannot share" from "not sharing yet".
         canShare: msg.canShare === true,
       });
-      send(ws, { type: 'welcome', id, peers: rosterOf() });
+      send(ws, { type: 'welcome', id, peers: rosterOf(), backlog: chatBacklog.slice() });
       broadcast({ type: 'peer-joined', id, role: peers.get(id).role, name: peers.get(id).name, label: labelOf(id, peers.get(id)) }, (p) => p.ws !== ws);
       pushRoster();
       return;
@@ -654,7 +662,14 @@ wss.on('connection', (ws, req) => {
         break;
       }
       case 'chat': {
-        broadcast({ type: 'chat', from: id, name: labelOf(id, self), role: self.role, text: String(msg.text || '').slice(0, 2000) });
+        const out = {
+          type: 'chat', seq: ++chatSeq, from: id,
+          name: labelOf(id, self), role: self.role,
+          text: String(msg.text || '').slice(0, 2000),
+        };
+        chatBacklog.push(out);
+        if (chatBacklog.length > CHAT_BACKLOG_MAX) chatBacklog.shift();
+        broadcast(out);
         break;
       }
       case 'status': {

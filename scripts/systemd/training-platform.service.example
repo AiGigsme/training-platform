@@ -1,0 +1,18 @@
+[Unit]
+Description=Training Platform (reverse-Zoom classroom)
+After=network.target
+# Local Ollama lessons need the host Ollama service; Wants= is soft — a
+# Grok-only deployment works fine with no ollama.service present.
+Wants=ollama.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+ExecStart=__NODE_BIN__ --env-file-if-exists=.env server.js
+Restart=on-failure
+RestartSec=2
+SyslogIdentifier=training-platform
+
+[Install]
+WantedBy=multi-user.target

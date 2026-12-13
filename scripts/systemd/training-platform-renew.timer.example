@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Training Platform cert renewal check (Sun 03:15)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:15:00
+Persistent=true
+Unit=training-platform-renew.service
+
+[Install]
+WantedBy=timers.target

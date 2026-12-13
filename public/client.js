@@ -7,6 +7,7 @@ const RTC_CONFIG = { iceServers: [] }; // LAN/Tailscale => host candidates suffi
 const el = (id) => document.getElementById(id);
 const gate = el('gate'), app = el('app');
 let ws, myId = null, myName = '';
+let lastChatSeq = 0; // highest chat seq rendered (de-dupes backlog replay on reconnect)
 let localStream = null;
 const pcs = new Map();        // instructorId -> RTCPeerConnection
 const instructors = new Set();
@@ -44,6 +45,7 @@ function connect() {
       case 'welcome':
         myId = msg.id;
         for (const p of msg.peers) if (p.role === 'instructor') instructors.add(p.id);
+        for (const m of msg.backlog || []) renderChat(m); // late-joiner context (seq-de-duped)
         if (localStream) for (const iid of instructors) offerTo(iid);
         break;
       case 'peer-joined':
@@ -60,7 +62,7 @@ function connect() {
         await onSignal(msg.from, msg.data);
         break;
       case 'chat':
-        addChat(msg);
+        renderChat(msg);
         break;
       case 'ping':
         addSystem(`📣 ${msg.name || 'Your instructor'} is trying to get your attention.`);
@@ -208,6 +210,15 @@ function launch(lesson) {
 el('lessonsBtn').onclick = () => { el('menu').hidden = !el('menu').hidden; };
 
 // --- Chat ------------------------------------------------------------------
+// Render a chat message once: live messages and welcome-backlog replays share
+// the server seq, so a reconnect replay of already-shown history is skipped.
+function renderChat(msg) {
+  if (msg.seq) {
+    if (msg.seq <= lastChatSeq) return;
+    lastChatSeq = msg.seq;
+  }
+  addChat(msg);
+}
 function addChat(msg) {
   const div = document.createElement('div');
   const mine = msg.from === myId;

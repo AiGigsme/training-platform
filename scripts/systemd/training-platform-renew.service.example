@@ -1,0 +1,11 @@
+[Unit]
+Description=Renew Training Platform Tailscale cert if expiring soon
+After=network.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+# Reads TP_DOMAIN (and TP_LAUNCH_LABEL=training-platform.service) from
+# certs/renew.env — see scripts/renew.env.example.
+ExecStart=__REPO_DIR__/scripts/renew-cert.sh

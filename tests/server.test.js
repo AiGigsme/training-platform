@@ -485,3 +485,39 @@ describe('acceptance fixes: roster labels, capability, rename, ping', () => {
     }
   });
 });
+
+describe('chat backlog', () => {
+  test('late joiner receives recent chat in the welcome backlog', async () => {
+    const s1 = await joinClient(serverA.port, { role: 'student', name: 'Early', canShare: true });
+    try {
+      s1.c.send({ type: 'chat', text: 'backlog-hello' });
+      // The sender receives its own broadcast — waiting for the echo proves
+      // the server has buffered the message before the late joiner arrives.
+      await s1.c.waitFor((m) => m.type === 'chat' && m.text === 'backlog-hello');
+      const late = await joinClient(serverA.port, { role: 'student', name: 'Late', canShare: true });
+      try {
+        const hit = (late.welcome.backlog || []).find((m) => m.text === 'backlog-hello');
+        assert.ok(hit, `backlog missing hello: ${JSON.stringify(late.welcome.backlog)}`);
+        assert.equal(hit.name, 'Early');
+        assert.ok(Number.isInteger(hit.seq) && hit.seq >= 1, `expected seq>=1, got ${hit.seq}`);
+      } finally { late.c.close(); }
+    } finally { s1.c.close(); }
+  });
+
+  test('backlog keeps only the last 50 messages, seq ascending', async () => {
+    const s = await joinClient(serverA.port, { role: 'student', name: 'Spammer', canShare: true });
+    try {
+      for (let i = 0; i < 55; i++) s.c.send({ type: 'chat', text: 'm' + i });
+      await s.c.waitFor((m) => m.type === 'chat' && m.text === 'm54');
+      const late = await joinClient(serverA.port, { role: 'student', name: 'Late2', canShare: true });
+      try {
+        const backlog = late.welcome.backlog || [];
+        assert.equal(backlog.length, 50);
+        assert.equal(backlog.at(-1).text, 'm54');
+        for (let i = 1; i < backlog.length; i++) {
+          assert.ok(backlog[i].seq > backlog[i - 1].seq, 'seqs must strictly ascend');
+        }
+      } finally { late.c.close(); }
+    } finally { s.c.close(); }
+  });
+});

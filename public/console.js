@@ -5,6 +5,7 @@ const RTC_CONFIG = { iceServers: [] };
 const el = (id) => document.getElementById(id);
 
 let ws, myId = null, myName = 'Instructor';
+let lastChatSeq = 0; // highest chat seq rendered (de-dupes backlog replay on reconnect)
 const pcs = new Map();      // studentId -> RTCPeerConnection
 const students = new Map(); // studentId -> { name, sharing, canShare }
 
@@ -16,11 +17,14 @@ function connect() {
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
     switch (msg.type) {
-      case 'welcome': myId = msg.id; updateRoster(msg.peers); break; // rebuild tiles on (re)connect
+      case 'welcome':
+        myId = msg.id; updateRoster(msg.peers); // rebuild tiles on (re)connect
+        for (const m of msg.backlog || []) renderChat(m); // mid-session context (seq-de-duped)
+        break;
       case 'roster':  updateRoster(msg.peers); break;
       case 'signal':  await onSignal(msg.from, msg.data); break;
       case 'peer-left': removeStudent(msg.id); break;
-      case 'chat':    addChat(msg); break;
+      case 'chat':    renderChat(msg); break;
       case 'status':  addSystem(`${msg.name} ${msg.text}`); break;
       case 'queue':   updateQueue(msg); break;
     }
@@ -146,6 +150,15 @@ async function onSignal(from, data) {
 }
 
 // --- Chat ------------------------------------------------------------------
+// Render a chat message once: live messages and welcome-backlog replays share
+// the server seq, so a reconnect replay of already-shown history is skipped.
+function renderChat(msg) {
+  if (msg.seq) {
+    if (msg.seq <= lastChatSeq) return;
+    lastChatSeq = msg.seq;
+  }
+  addChat(msg);
+}
 function addChat(msg) {
   const div = document.createElement('div');
   const mine = msg.from === myId;

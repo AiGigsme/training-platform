@@ -85,7 +85,8 @@ reverse proxy and treat the token above as defense-in-depth, not the barrier.
 ## How it fits together
 
 - `server.js` — HTTPS static server + WebSocket signaling/chat relay + the
-  `/ollama/*` and `/grok/*` reverse proxies (the `/grokc` shim below).
+  `/ollama/*` and `/grok/*` reverse proxies (the `/grokc` shim below). Chat
+  keeps the last 50 messages in memory and replays them to late joiners.
 - `public/` — student client (`index.html`/`client.js`) and instructor console
   (`console.html`/`console.js`).
 - `training/<lesson>/` — each lesson is a self-contained page (below).
@@ -109,6 +110,10 @@ Lesson copies downloaded onto the host are operator content: this repo
 gitignores `training/c0fi-grok/` and `training/c0fi-ollama/` by default so
 your copies stay local (remove those two `.gitignore` lines to version your
 own copies).
+
+For the full lesson-author contract — endpoint allowlist, the queue-position
+protocol, streaming/SSE reader patterns, and browser constraints — see
+[docs/LESSONS.md](docs/LESSONS.md).
 
 ## WebRTC model
 
@@ -220,6 +225,31 @@ launchctl bootout gui/$(id -u)/com.trainingplatform.certrenew
 Because the server can be launchd-managed, don't also start it with
 `npm start` — the two will fight for port 8443. Use `kickstart` to restart a
 launchd-managed server.
+
+### On Linux (systemd)
+
+Templates mirroring the launchd setup live in `scripts/systemd/` (server
+unit, weekly renewal oneshot + timer):
+
+```bash
+REPO=$PWD; NODE_BIN=$(command -v node); SVC_USER=$(id -un)
+for f in scripts/systemd/*.example; do
+  sudo sed -e "s|__REPO_DIR__|$REPO|g" -e "s|__NODE_BIN__|$NODE_BIN|g" \
+           -e "s|__USER__|$SVC_USER|g" "$f" \
+    | sudo tee "/etc/systemd/system/$(basename "$f" .example)" >/dev/null
+done
+cp scripts/renew.env.example certs/renew.env   # set TP_DOMAIN and TP_LAUNCH_LABEL=training-platform.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now training-platform.service training-platform-renew.timer
+journalctl -u training-platform -f
+```
+
+Notes: `certs/` must be writable by the service user (the renewal script
+writes `ts.crt`/`ts.key` there and restarts `training-platform.service` via
+`systemctl try-restart` when `launchctl` is absent — the timer unit runs as
+that same user, so under the default `User=` templating the restart needs
+permission; run the timer as root if your policy requires it). Instances are
+managed with `systemctl restart/stop training-platform` thereafter.
 
 ## Config
 
