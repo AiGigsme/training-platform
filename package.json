@@ -1,11 +1,17 @@
 {
   "name": "training-platform",
   "version": "0.1.0",
-  "description": "Reverse-Zoom training platform: shared Ollama + screen viewing + chat over LAN/Tailscale",
+  "description": "Reverse-Zoom training platform: shared Ollama + Grok with server-side keys, screen viewing + chat over LAN/Tailscale",
+  "license": "MIT",
   "type": "module",
   "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.js"
+    "start": "node --env-file-if-exists=.env server.js",
+    "check": "node --check server.js && node --check public/client.js && node --check public/console.js",
+    "test": "node --test"
   },
   "dependencies": {
     "ws": "^8.18.0"

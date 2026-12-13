@@ -1,3 +1,14 @@
 .env
+.env.*
+!.env.example
 node_modules/
 certs/
+.DS_Store
+*.log
+
+# Local-only lesson copies: single-file apps (e.g. C0fi from
+# https://github.com/AiGigsme/c0fi) dropped into training/ on this machine.
+# They are operator-supplied content, not part of this repo — see README
+# "Lessons". Remove these lines to version your own lesson copies.
+training/c0fi-grok/
+training/c0fi-ollama/
