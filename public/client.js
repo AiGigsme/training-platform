@@ -90,6 +90,21 @@ function connect() {
 
 function sendWs(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
 
+// Lesson progress self-reports: a lesson page posts
+// {type:'tp-progress', text:'…'} to its parent at milestones (see
+// docs/LESSONS.md); relay to the server for the instructor activity record.
+// Source + origin checks so only the stage iframe can report.
+window.addEventListener('message', (ev) => {
+  const frame = el('stageFrame');
+  if (!frame || ev.source !== frame.contentWindow) return;
+  if (ev.origin !== location.origin) return;
+  const d = ev.data;
+  if (!d || d.type !== 'tp-progress') return;
+  const text = String(d.text || d.state || 'lesson progress').slice(0, 200);
+  sendWs({ type: 'progress', text });
+  addSystem('Progress reported: ' + text);
+});
+
 // Briefly highlight the share controls so an instructor ping is hard to miss
 // even when the student is looking at the lesson, not the chat.
 function flashAttention() {
@@ -110,7 +125,16 @@ async function startShare() {
   }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+    try {
+      // Prefer system/tab audio where the chosen source supports it (Chrome
+      // resolves without an audio track for sources that have none, so
+      // lessons with sound reach the instructor). A NotAllowedError means
+      // the user cancelled the picker — never re-prompt after a cancel.
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: true });
+    } catch (audioErr) {
+      if (audioErr && audioErr.name === 'NotAllowedError') throw audioErr;
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+    }
   } catch (err) {
     // Map the DOMException to plain language — raw error names ("NotAllowedError:
     // Permission denied") are a hard stop for a student mid-class. Unknown

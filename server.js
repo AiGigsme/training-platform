@@ -65,6 +65,12 @@ const INSTRUCTOR_TOKEN = process.env.INSTRUCTOR_TOKEN || '';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const TRAINING_DIR = path.join(__dirname, 'training');
 const CERT_DIR = path.join(__dirname, 'certs');
+// Operator state that survives restarts (chat backlog + activity record).
+// Gitignored; override with TP_DATA_DIR (used by tests for isolation).
+const DATA_DIR = process.env.TP_DATA_DIR || path.join(__dirname, 'data');
+const BACKLOG_FILE = path.join(DATA_DIR, 'chat-backlog.json');
+const ACTIVITY_FILE = path.join(DATA_DIR, 'activity.jsonl');
+let ollamaStatus = 'unknown'; // set by the startup probe; surfaced at /api/health
 
 // --- TLS cert (self-signed, auto-generated) -------------------------------
 // SANs include this host's hostname and LAN addresses so the cert matches the
@@ -482,7 +488,8 @@ async function proxyGrokCompat(req, res) {
 function listLessons() {
   if (!fs.existsSync(TRAINING_DIR)) return [];
   return fs.readdirSync(TRAINING_DIR, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && fs.existsSync(path.join(TRAINING_DIR, d.name, 'index.html')))
+    // Folders starting with "_" are scaffolding (e.g. _template) — never listed.
+    .filter((d) => d.isDirectory() && !d.name.startsWith('_') && fs.existsSync(path.join(TRAINING_DIR, d.name, 'index.html')))
     .map((d) => {
       const metaPath = path.join(TRAINING_DIR, d.name, 'lesson.json');
       let meta = {};
@@ -506,6 +513,30 @@ function handleRequest(req, res) {
   if (pathname === '/api/lessons') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(listLessons()));
+  }
+
+  if (pathname === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      ok: true,
+      uptimeSec: Math.floor(process.uptime()),
+      peers: peers.size,
+      queue: { running: active, waiting: queue.length },
+      chatBacklog: chatBacklog.length,
+      ollama: ollamaStatus,
+    }));
+  }
+
+  if (pathname === '/api/activity') {
+    // Instructor-facing record (names + lesson launches). Token-gated when
+    // INSTRUCTOR_TOKEN is set (cookie from /console, or ?token=); open on a
+    // trusted LAN deployment without a token, like the console itself.
+    if (INSTRUCTOR_TOKEN && !tokenMatches(url.searchParams.get('token') || parseCookies(req.headers.cookie).tp_instructor)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Instructor token required.' }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ events: activityLog.slice(-100) }));
   }
 
   if (pathname === '/' ) return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
@@ -576,6 +607,62 @@ const CHAT_BACKLOG_MAX = 50;
 const chatBacklog = [];
 let chatSeq = 0;
 
+// --- Persistent chat backlog + activity record ---------------------------
+// Loaded once at boot (missing/corrupt files start empty). Writes are
+// best-effort: a data-dir failure must never break the classroom.
+function loadBacklog() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(BACKLOG_FILE, 'utf8'));
+    if (Array.isArray(saved.messages)) {
+      for (const m of saved.messages) {
+        if (m && typeof m.text === 'string') chatBacklog.push(m);
+      }
+      chatBacklog.splice(0, Math.max(0, chatBacklog.length - CHAT_BACKLOG_MAX));
+      for (const m of chatBacklog) if (Number.isInteger(m.seq)) chatSeq = Math.max(chatSeq, m.seq);
+      if (Number.isInteger(saved.seq)) chatSeq = Math.max(chatSeq, saved.seq);
+    }
+  } catch {}
+}
+loadBacklog();
+
+let backlogTimer = null;
+function persistBacklog() {
+  clearTimeout(backlogTimer);
+  backlogTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmp = BACKLOG_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ seq: chatSeq, messages: chatBacklog }));
+      fs.renameSync(tmp, BACKLOG_FILE);
+    } catch {}
+  }, 250);
+}
+
+// Instructor activity feed (join/leave/lesson-launch/progress/rename):
+// in-memory tail for the console + append-only JSONL on disk (restart-safe).
+const ACTIVITY_MAX = 200;
+const activityLog = [];
+function loadActivity() {
+  try {
+    const lines = fs.readFileSync(ACTIVITY_FILE, 'utf8').split('\n').filter(Boolean);
+    for (const line of lines.slice(-ACTIVITY_MAX)) {
+      try { activityLog.push(JSON.parse(line)); } catch {}
+    }
+  } catch {}
+}
+loadActivity();
+
+function recordActivity(evt) {
+  const rec = { ts: new Date().toISOString(), ...evt };
+  activityLog.push(rec);
+  if (activityLog.length > ACTIVITY_MAX) activityLog.splice(0, activityLog.length - ACTIVITY_MAX);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(ACTIVITY_FILE, JSON.stringify(rec) + '\n');
+  } catch {}
+  return rec;
+}
+
 // Display label for the roster/chat: when two connected peers share a name,
 // suffix with #id so the instructor can tell their tiles apart.
 function labelOf(id, p) {
@@ -626,6 +713,7 @@ wss.on('connection', (ws, req) => {
         // console distinguish "phone that cannot share" from "not sharing yet".
         canShare: msg.canShare === true,
       });
+      recordActivity({ type: 'join', id, role, name: peers.get(id).name, canShare: peers.get(id).canShare });
       send(ws, { type: 'welcome', id, peers: rosterOf(), backlog: chatBacklog.slice() });
       broadcast({ type: 'peer-joined', id, role: peers.get(id).role, name: peers.get(id).name, label: labelOf(id, peers.get(id)) }, (p) => p.ws !== ws);
       pushRoster();
@@ -649,7 +737,12 @@ wss.on('connection', (ws, req) => {
       }
       case 'rename': {
         const name = String(msg.name || '').trim().slice(0, 40);
-        if (name) { self.name = name; pushRoster(); }
+        if (name) {
+          const from = self.name;
+          self.name = name;
+          recordActivity({ type: 'rename', id, from, to: name });
+          pushRoster();
+        }
         break;
       }
       case 'ping':
@@ -669,12 +762,23 @@ wss.on('connection', (ws, req) => {
         };
         chatBacklog.push(out);
         if (chatBacklog.length > CHAT_BACKLOG_MAX) chatBacklog.shift();
+        persistBacklog();
         broadcast(out);
         break;
       }
       case 'status': {
         // e.g. "launched lesson X" — surfaced on the instructor console.
-        broadcast({ type: 'status', from: id, name: labelOf(id, self), text: String(msg.text || '').slice(0, 200) }, (p) => p.role === 'instructor');
+        const text = String(msg.text || '').slice(0, 200);
+        recordActivity({ type: 'status', id, name: labelOf(id, self), text });
+        broadcast({ type: 'status', from: id, name: labelOf(id, self), text }, (p) => p.role === 'instructor');
+        break;
+      }
+      case 'progress': {
+        // Student lesson self-report (relayed from the stage iframe via
+        // postMessage — see docs/LESSONS.md). Recorded + shown to instructors.
+        const text = String(msg.text || '').slice(0, 200);
+        const rec = recordActivity({ type: 'progress', id, name: labelOf(id, self), text });
+        broadcast({ type: 'progress', from: id, name: labelOf(id, self), text, ts: rec.ts }, (p) => p.role === 'instructor');
         break;
       }
     }
@@ -682,6 +786,8 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     if (id && peers.has(id)) {
+      const leaving = peers.get(id);
+      recordActivity({ type: 'leave', id, name: leaving.name, role: leaving.role });
       peers.delete(id);
       broadcast({ type: 'peer-left', id });
       pushRoster();
@@ -718,8 +824,10 @@ server.listen(PORT, '0.0.0.0', () => {
         r.end();
       });
       const n = (JSON.parse(tags).models || []).length;
+      ollamaStatus = `reachable (${n} models)`;
       console.log(`  Ollama reachable at ${OLLAMA_HOST}:${OLLAMA_PORT} (${n} model(s)).\n`);
     } catch {
+      ollamaStatus = 'unreachable';
       console.log(`  WARNING: Ollama not reachable at ${OLLAMA_HOST}:${OLLAMA_PORT} — local lessons will fail`);
       console.log(`  until 'ollama serve' is running there (cloud/Grok lessons unaffected).\n`);
     }

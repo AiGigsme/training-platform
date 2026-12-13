@@ -6,6 +6,7 @@ const el = (id) => document.getElementById(id);
 
 let ws, myId = null, myName = 'Instructor';
 let lastChatSeq = 0; // highest chat seq rendered (de-dupes backlog replay on reconnect)
+let lastActivityTs = ''; // highest activity ts rendered (de-dupes /api/activity refetch)
 const pcs = new Map();      // studentId -> RTCPeerConnection
 const students = new Map(); // studentId -> { name, sharing, canShare }
 
@@ -20,6 +21,7 @@ function connect() {
       case 'welcome':
         myId = msg.id; updateRoster(msg.peers); // rebuild tiles on (re)connect
         for (const m of msg.backlog || []) renderChat(m); // mid-session context (seq-de-duped)
+        loadActivity(); // session history (join/launch/progress), de-duped by ts
         break;
       case 'roster':  updateRoster(msg.peers); break;
       case 'signal':  await onSignal(msg.from, msg.data); break;
@@ -27,6 +29,7 @@ function connect() {
       case 'chat':    renderChat(msg); break;
       case 'status':  addSystem(`${msg.name} ${msg.text}`); break;
       case 'queue':   updateQueue(msg); break;
+      case 'progress': renderActivity({ ts: msg.ts, type: 'progress', name: msg.name, text: msg.text }); break;
     }
   };
   ws.onclose = () => {
@@ -133,7 +136,12 @@ async function onSignal(from, data) {
     pc.onicecandidate = (e) => { if (e.candidate) sendWs({ type: 'signal', to: from, data: { kind: 'ice', candidate: e.candidate } }); };
     pc.ontrack = (e) => {
       const v = document.getElementById(`video-${from}`);
-      if (v) { v.srcObject = e.streams[0]; syncTile(from); }
+      if (v) {
+        v.srcObject = e.streams[0];
+        // Student shared with audio (lesson sound): unmute so the instructor hears it.
+        if (e.streams[0].getAudioTracks().length) v.muted = false;
+        syncTile(from);
+      }
       // Student stopped sharing: clear the stale frame instead of freezing it.
       e.track.addEventListener('ended', () => {
         const vv = document.getElementById(`video-${from}`);
@@ -167,6 +175,27 @@ function addChat(msg) {
   const text = document.createElement('span'); text.textContent = msg.text;
   div.append(who, text);
   const log = el('chatLog'); log.appendChild(div); log.scrollTop = log.scrollHeight;
+}
+// Activity feed rendering: persisted history from /api/activity plus live
+// progress events, de-duped by ISO timestamp (lexicographic order works).
+function renderActivity(evt) {
+  if (!evt || !evt.ts || evt.ts <= lastActivityTs) return;
+  lastActivityTs = evt.ts;
+  const glyph = { join: '→', leave: '←', progress: '📈' }[evt.type] || '•';
+  let label;
+  if (evt.type === 'rename') label = `${evt.from} → ${evt.to}`;
+  else if (evt.type === 'join') label = `${evt.name} joined`;
+  else if (evt.type === 'leave') label = `${evt.name} left`;
+  else label = `${evt.name} ${evt.text || ''}`;
+  addSystem(`${glyph} ${label}`.trim());
+}
+async function loadActivity() {
+  try {
+    const r = await fetch('/api/activity');
+    if (!r.ok) return; // token gate — live progress events still render via WS
+    const { events } = await r.json();
+    for (const evt of events || []) renderActivity(evt);
+  } catch {}
 }
 function addSystem(text) {
   const div = document.createElement('div'); div.className = 'msg system'; div.textContent = text;

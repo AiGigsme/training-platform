@@ -43,6 +43,13 @@ npm start                # HTTPS on :8443, auto-generates a self-signed cert if 
   below. (An expired Tailscale cert is detected at startup and the server
   falls back to the self-signed cert with a warning, rather than serving a
   hard-to-bypass expired-cert error.)
+- **Trusted cert on your LAN (mkcert):** `scripts/make-local-cert.sh` mints a
+  cert for this host's hostname + LAN addresses from a local CA
+  ([mkcert](https://github.com/FiloSottile/mkcert)). Students who trust that
+  CA once (it's a one-time, per-device step) get no warning; students who
+  don't trust it see the same click-through as the self-signed cert — never
+  worse. Note the server prefers an unexpired Tailscale cert over
+  `certs/cert.pem`, so rename `certs/ts.crt` aside to use the mkcert pair.
 
 **Instructor token:** set `INSTRUCTOR_TOKEN` in `.env` (generate with
 `openssl rand -hex 16`) and open `/console?token=<value>` once — the server

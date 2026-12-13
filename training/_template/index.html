@@ -1,0 +1,163 @@
+<!doctype html>
+<!--
+  LESSON TEMPLATE — copy this folder to training/<your-lesson>/ and adapt.
+  Folders starting with "_" are scaffolding: the server never lists them.
+  Contract: docs/LESSONS.md. Reference implementations: ../hello-ollama,
+  ../hello-grok. Everything below is a starting point, not a requirement —
+  delete what you don't need.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson template</title>
+  <style>
+    body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1a1d24; }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 32px 20px 60px; }
+    h1 { margin: 0 0 4px; }
+    p.sub { color: #667; margin-top: 0; }
+    .row { display: flex; gap: 8px; margin: 16px 0; }
+    input, select, button, textarea { font: inherit; border: 1px solid #ccd2dc; border-radius: 8px; padding: 10px 12px; }
+    input { flex: 1; }
+    button { background: #5b8cff; color: #fff; border-color: #5b8cff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    button.quiet { background: #fff; color: #1a1d24; border-color: #ccd2dc; }
+    #out { white-space: pre-wrap; background: #fff; border: 1px solid #e3e7ee; border-radius: 10px; padding: 16px; min-height: 120px; }
+    .status { font-size: 13px; color: #667; margin-top: 8px; }
+    .err { color: #c0392b; }
+    label { font-size: 13px; color: #556; }
+    .note { font-size: 12px; color: #7a8; background: #eefaf2; border: 1px solid #cdead9; border-radius: 8px; padding: 10px 12px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Lesson template 👋</h1>
+    <p class="sub">Copy <code>training/_template/</code> to <code>training/&lt;your-lesson&gt;/</code> and replace this page with your lesson. The model runs on the instructor's computer; your students need no setup.</p>
+
+    <label for="model">Model</label>
+    <div class="row">
+      <select id="model" style="flex:1"><option>loading models…</option></select>
+      <button id="refresh" type="button">↻</button>
+    </div>
+
+    <label for="prompt">Prompt</label>
+    <div class="row">
+      <input id="prompt" value="Explain what an LLM is in one friendly sentence." />
+      <button id="go" type="button">Run</button>
+    </div>
+
+    <div id="out"></div>
+    <div class="status" id="status"></div>
+
+    <div class="note">
+      <b>Progress reporting (optional):</b> call <code>reportProgress('…')</code> at milestones —
+      the host relays it to the instructor console's activity feed and the session record.
+      Buttons below demonstrate it.
+    </div>
+    <div class="row">
+      <button id="pStarted" type="button" class="quiet">I started</button>
+      <button id="pDone" type="button" class="quiet">I'm done</button>
+    </div>
+  </div>
+
+  <script>
+    // Same-origin proxy provided by the host server. No CORS, no mixed content,
+    // works over HTTPS. Local backend: /ollama. For Grok, see hello-grok (/grok/v1, SSE).
+    const OLLAMA = '/ollama';
+    const $ = (id) => document.getElementById(id);
+
+    // Report a milestone to the instructor (activity feed + session record).
+    // text is shown verbatim on the console — keep it short and student-friendly.
+    function reportProgress(text) {
+      window.parent.postMessage({ type: 'tp-progress', text }, window.location.origin);
+    }
+    $('pStarted').onclick = () => reportProgress('started the template lesson');
+    $('pDone').onclick = () => reportProgress('completed the template lesson');
+
+    // Model names come from the server — render them as text, never innerHTML.
+    function setModels(list, emptyLabel) {
+      const sel = $('model');
+      sel.textContent = '';
+      if (!list.length) {
+        const o = document.createElement('option');
+        o.textContent = emptyLabel;
+        sel.appendChild(o);
+        return;
+      }
+      for (const m of list) {
+        const o = document.createElement('option');
+        o.textContent = m;
+        sel.appendChild(o);
+      }
+    }
+
+    async function loadModels() {
+      $('status').textContent = 'Checking the instructor\'s LLM…';
+      $('status').className = 'status';
+      try {
+        const res = await fetch(`${OLLAMA}/api/tags`);
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const models = (data.models || []).map((m) => m.name);
+        setModels(models, 'no models pulled yet');
+        // Prefer a small fast default; big models can take a minute to cold-load.
+        const preferred = ['llama3:latest', 'phi4-mini:latest', 'mistral:latest', 'gemma4:latest', 'qwen3:8b'];
+        const pick = preferred.find((p) => models.includes(p));
+        if (pick) $('model').value = pick;
+        $('status').textContent = models.length ? `Connected — ${models.length} model(s) available.` : 'Connected, but no models are installed on the host yet.';
+      } catch (e) {
+        setModels([], 'unavailable');
+        $('status').className = 'status err';
+        $('status').textContent = 'Could not reach the LLM yet. The instructor may not have started Ollama yet.';
+      }
+    }
+
+    async function run() {
+      const model = $('model').value;
+      const prompt = $('prompt').value.trim();
+      if (!prompt) return;
+      $('go').disabled = true; $('out').textContent = '';
+      $('status').className = 'status';
+      $('status').textContent = `Loading ${model}… (large models can take a minute the first time)`;
+      let gotToken = false;
+      try {
+        const res = await fetch(`${OLLAMA}/api/generate`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, prompt, stream: true }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read(); if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split('\n'); buf = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let j; try { j = JSON.parse(line); } catch { continue; }
+            if (j.queue) {                                  // host queue position — see docs/LESSONS.md
+              const pos = j.queue.position;
+              $('status').textContent = pos > 0 ? `Waiting for a free slot — you're #${pos} in line…` : 'Your turn — loading model…';
+              continue;
+            }
+            if (j.error) throw new Error(j.error);          // Ollama reported a problem
+            if (j.thinking && !gotToken) $('status').textContent = 'Model is thinking…';
+            if (j.response) { gotToken = true; $('out').textContent += j.response; $('status').textContent = 'Generating…'; }
+          }
+        }
+        $('status').textContent = gotToken ? 'Done.' : 'Finished, but the model returned no text.';
+        if (gotToken) reportProgress('ran the template prompt');
+      } catch (e) {
+        $('status').className = 'status err';
+        $('status').textContent = 'Failed: ' + (e && e.message ? e.message : e);
+      } finally {
+        $('go').disabled = false;
+      }
+    }
+
+    $('go').onclick = run;
+    $('refresh').onclick = loadModels;
+    $('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+    loadModels();
+  </script>
+</body>
+</html>

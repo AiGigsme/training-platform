@@ -204,6 +204,7 @@ before(async () => {
     INSTRUCTOR_TOKEN: '',
     MAX_CONCURRENT: '1',
     MAX_BODY_BYTES: '2048',
+    TP_DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'tp-data-a-')),
   });
 
   // Instance B: instructor token set, no xAI key.
@@ -211,6 +212,7 @@ before(async () => {
     OLLAMA_PORT: String(stubOllama.port),
     XAI_API_KEY: '',
     INSTRUCTOR_TOKEN: 'testtoken123',
+    TP_DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'tp-data-b-')),
   });
 });
 
@@ -519,5 +521,75 @@ describe('chat backlog', () => {
         }
       } finally { late.c.close(); }
     } finally { s.c.close(); }
+  });
+});
+
+describe('health + activity + progress', () => {
+  test('GET /api/health reports shape', async () => {
+    const r = await httpsReq(serverA.port, '/api/health');
+    assert.equal(r.status, 200);
+    const h = JSON.parse(r.body);
+    assert.equal(h.ok, true);
+    assert.equal(typeof h.uptimeSec, 'number');
+    assert.equal(typeof h.peers, 'number');
+    assert.equal(typeof h.queue.running, 'number');
+    assert.equal(typeof h.ollama, 'string');
+  });
+
+  test('_template lesson is not listed', async () => {
+    const r = await httpsReq(serverA.port, '/api/lessons');
+    const ids = JSON.parse(r.body).map((l) => l.id);
+    assert.ok(!ids.includes('_template'), `template leaked into menu: ${ids}`);
+  });
+
+  test('activity records join/status/progress; progress relays to instructors', async () => {
+    const ins = await joinClient(serverA.port, { role: 'instructor', name: 'TeachAct' });
+    const s = await joinClient(serverA.port, { role: 'student', name: 'ActStudent', canShare: true });
+    try {
+      s.c.send({ type: 'status', text: 'launched "gap-closure-test"' });
+      s.c.send({ type: 'progress', text: 'reached step 2' });
+      const prog = await ins.c.waitFor((m) => m.type === 'progress' && m.text === 'reached step 2');
+      assert.match(prog.name, /^ActStudent( #\d+)?$/);
+      assert.ok(prog.ts, 'progress broadcast should carry ts');
+      const r = await httpsReq(serverA.port, '/api/activity');
+      assert.equal(r.status, 200);
+      const events = JSON.parse(r.body).events;
+      assert.ok(events.some((e) => e.type === 'progress' && e.text === 'reached step 2'));
+      assert.ok(events.some((e) => e.type === 'status' && e.text.includes('gap-closure-test')));
+      assert.ok(events.some((e) => e.type === 'join' && e.name === 'ActStudent'));
+    } finally { ins.c.close(); s.c.close(); }
+  });
+
+  test('/api/activity is token-gated when INSTRUCTOR_TOKEN is set', async () => {
+    const denied = await httpsReq(serverB.port, '/api/activity');
+    assert.equal(denied.status, 401);
+    const ok = await httpsReq(serverB.port, '/api/activity?token=testtoken123');
+    assert.equal(ok.status, 200);
+    assert.ok(Array.isArray(JSON.parse(ok.body).events));
+  });
+});
+
+describe('backlog persistence', () => {
+  test('chat backlog survives a server restart (same TP_DATA_DIR)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-persist-'));
+    const envC = { OLLAMA_PORT: String(stubOllama.port), XAI_API_KEY: '', INSTRUCTOR_TOKEN: '', TP_DATA_DIR: dir };
+    const first = await startServer(envC);
+    try {
+      const s = await joinClient(first.port, { role: 'student', name: 'Persist', canShare: true });
+      s.c.send({ type: 'chat', text: 'survive-restart' });
+      await s.c.waitFor((m) => m.type === 'chat' && m.text === 'survive-restart');
+      await new Promise((r) => setTimeout(r, 600)); // debounce (250ms) + write
+      const saved = JSON.parse(fs.readFileSync(path.join(dir, 'chat-backlog.json'), 'utf8'));
+      assert.ok(saved.messages.some((m) => m.text === 'survive-restart'));
+      s.c.close();
+    } finally { first.stop(); }
+    await new Promise((r) => setTimeout(r, 300));
+    const second = await startServer(envC);
+    try {
+      const late = await joinClient(second.port, { role: 'student', name: 'AfterRestart', canShare: true });
+      try {
+        assert.ok((late.welcome.backlog || []).some((m) => m.text === 'survive-restart'), 'backlog lost across restart');
+      } finally { late.c.close(); }
+    } finally { second.stop(); }
   });
 });

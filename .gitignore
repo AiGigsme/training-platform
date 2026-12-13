@@ -3,6 +3,7 @@
 !.env.example
 node_modules/
 certs/
+data/
 .DS_Store
 *.log
 

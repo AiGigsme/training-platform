@@ -150,6 +150,32 @@ Host-generated errors are JSON `{ "error": "..." }` with honest statuses:
 `503` no xAI key configured. Show `error` text to the student; do not retry
 blindly on 502/503.
 
+## Reporting progress to the instructor
+
+Lessons run in an iframe inside the student client. To signal a milestone
+(started, finished a step, completed the lesson), post a message to the
+parent page:
+
+```js
+window.parent.postMessage(
+  { type: 'tp-progress', text: 'finished step 2' },
+  window.location.origin
+);
+```
+
+The student client verifies the message came from the stage iframe on this
+origin, relays it to the server, and it lands in three places: the student's
+own chat log ("Progress reported: …"), the instructor console's activity
+feed (live, as `📈 Name: …`), and the persistent activity record
+(`data/activity.jsonl`, also served at `GET /api/activity` to the
+instructor console on load — token-gated when `INSTRUCTOR_TOKEN` is set).
+`text` is truncated to 200 chars server-side; keep it short and write it as
+the student would say it ("finished step 2"). See `training/_template/` for
+a working demonstration.
+
+Note: lesson *launches* are recorded automatically (the student client
+announces them) — only in-lesson milestones need the postMessage above.
+
 ## Checklist for a new lesson
 
 1. Folder `training/<id>/` with `index.html`; `lesson.json` with title +
@@ -163,6 +189,8 @@ blindly on 502/503.
 5. Works when the other backend is down (e.g. a Grok lesson shouldn't
    hard-fail just because Ollama is stopped, and vice versa).
 6. Legible at screen-share scale; usable on a phone-sized stage.
+7. Milestones reported via `tp-progress` postMessage (see above) — or a
+   deliberate decision not to report.
 
 ## Dropping in an existing single-file app
 
