@@ -6,7 +6,7 @@ const el = (id) => document.getElementById(id);
 
 let ws, myId = null, myName = 'Instructor';
 const pcs = new Map();      // studentId -> RTCPeerConnection
-const students = new Map(); // studentId -> { name, sharing }
+const students = new Map(); // studentId -> { name, sharing, canShare }
 
 let reconnectTimer = null;
 function connect() {
@@ -44,7 +44,9 @@ function updateRoster(peers) {
   for (const p of peers) {
     if (p.role !== 'student') continue;
     current.add(p.id);
-    students.set(p.id, { name: p.name, sharing: p.sharing });
+    // label disambiguates duplicate names server-side ("Sam #3"); canShare
+    // defaults true for older clients that don't report it.
+    students.set(p.id, { name: p.label || p.name, sharing: p.sharing, canShare: p.canShare !== false });
     ensureTile(p.id);
   }
   for (const id of [...students.keys()]) if (!current.has(id)) removeStudent(id);
@@ -56,11 +58,23 @@ function ensureTile(id) {
   el('emptyMsg').style.display = 'none';
   const tile = document.createElement('div');
   tile.className = 'tile'; tile.id = `tile-${id}`;
+  tile.tabIndex = 0;
+  tile.setAttribute('role', 'button');
+  tile.setAttribute('aria-label', 'Student screen — press Enter to enlarge');
   tile.innerHTML = `
     <video id="video-${id}" autoplay playsinline muted></video>
     <div class="waiting" id="waiting-${id}">not sharing yet</div>
-    <div class="label"><span class="name"></span><span class="pill" id="pill-${id}"></span></div>`;
+    <div class="label"><span class="name"></span><span class="pill" id="pill-${id}"></span>
+      <button type="button" class="tile-btn" id="ping-${id}" title="Get this student's attention">Ping</button>
+      <button type="button" class="tile-btn" id="share-${id}" title="Ask this student to share their screen">Ask to share</button></div>`;
   tile.querySelector('video').onclick = () => tile.classList.toggle('focused');
+  tile.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tile.classList.toggle('focused'); }
+  });
+  // Buttons in the label bar shouldn't trigger the tile's focus toggle.
+  tile.querySelector('.label').addEventListener('click', (e) => e.stopPropagation());
+  document.getElementById(`ping-${id}`).onclick = () => sendWs({ type: 'ping', to: id });
+  document.getElementById(`share-${id}`).onclick = () => sendWs({ type: 'request-share', to: id });
   el('grid').appendChild(tile);
   syncTile(id);
 }
@@ -70,10 +84,19 @@ function syncTile(id) {
   const tile = document.getElementById(`tile-${id}`); if (!tile) return;
   tile.querySelector('.name').textContent = s.name;
   const pill = document.getElementById(`pill-${id}`);
-  pill.textContent = s.sharing ? 'live' : 'idle';
-  pill.className = 'pill' + (s.sharing ? ' live' : '');
+  const shareBtn = document.getElementById(`share-${id}`);
+  if (shareBtn) shareBtn.hidden = s.sharing || !s.canShare;
+  if (s.sharing) { pill.textContent = 'live'; pill.className = 'pill live'; }
+  else if (!s.canShare) { pill.textContent = 'no-share'; pill.className = 'pill'; }
+  else { pill.textContent = 'idle'; pill.className = 'pill'; }
   const hasVideo = !!document.getElementById(`video-${id}`).srcObject;
-  document.getElementById(`waiting-${id}`).style.display = hasVideo ? 'none' : 'grid';
+  const waiting = document.getElementById(`waiting-${id}`);
+  waiting.style.display = hasVideo ? 'none' : 'grid';
+  if (!hasVideo) {
+    waiting.textContent = s.canShare
+      ? 'not sharing yet'
+      : "can't share their screen on this device (lessons + chat only)";
+  }
 }
 
 function removeStudent(id) {
@@ -107,6 +130,11 @@ async function onSignal(from, data) {
     pc.ontrack = (e) => {
       const v = document.getElementById(`video-${from}`);
       if (v) { v.srcObject = e.streams[0]; syncTile(from); }
+      // Student stopped sharing: clear the stale frame instead of freezing it.
+      e.track.addEventListener('ended', () => {
+        const vv = document.getElementById(`video-${from}`);
+        if (vv) { vv.srcObject = null; syncTile(from); }
+      });
     };
     await pc.setRemoteDescription(data.sdp);
     const answer = await pc.createAnswer();
@@ -137,5 +165,12 @@ function sendChat() {
 }
 el('sendBtn').onclick = sendChat;
 el('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
+
+// The name field joins with whatever it holds at connect time; wire edits to
+// a live rename so changing it mid-session actually takes effect.
+el('nameInput').addEventListener('change', () => {
+  const name = el('nameInput').value.trim();
+  if (name) sendWs({ type: 'rename', name });
+});
 
 connect();

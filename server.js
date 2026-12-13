@@ -16,6 +16,8 @@ import https from 'node:https';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -65,6 +67,22 @@ const TRAINING_DIR = path.join(__dirname, 'training');
 const CERT_DIR = path.join(__dirname, 'certs');
 
 // --- TLS cert (self-signed, auto-generated) -------------------------------
+// SANs include this host's hostname and LAN addresses so the cert matches the
+// name/IP students actually type. It is still self-signed (one click-through),
+// but it avoids the scarier name-mismatch variant of the browser warning.
+// For a warning-free remote URL, prefer the Tailscale cert path (pickCert).
+function certSans() {
+  const sans = ['DNS:localhost', 'IP:127.0.0.1'];
+  const hn = os.hostname();
+  if (/^[A-Za-z0-9_.-]+$/.test(hn)) sans.push(`DNS:${hn}`);
+  for (const ifaces of Object.values(os.networkInterfaces())) {
+    for (const i of ifaces || []) {
+      if (i.family === 'IPv4' && !i.internal && net.isIP(i.address) === 4) sans.push(`IP:${i.address}`);
+    }
+  }
+  return [...new Set(sans)].join(',');
+}
+
 function ensureCert() {
   const key = path.join(CERT_DIR, 'key.pem');
   const cert = path.join(CERT_DIR, 'cert.pem');
@@ -75,9 +93,17 @@ function ensureCert() {
     'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
     '-keyout', key, '-out', cert, '-days', '3650',
     '-subj', '/CN=training-platform',
-    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+    '-addext', `subjectAltName=${certSans()}`,
   ], { stdio: 'inherit' });
   return { key, cert };
+}
+
+// Is this cert still within its validity window? An expired cert produces a
+// hard-to-bypass browser error — worse than the self-signed click-through —
+// so pickCert falls back (with a warning) instead of serving it silently.
+function certUnexpired(certFile) {
+  try { return new Date(new crypto.X509Certificate(fs.readFileSync(certFile)).validTo) > new Date(); }
+  catch { return false; }
 }
 
 // --- Static file serving --------------------------------------------------
@@ -520,13 +546,18 @@ function handleRequest(req, res) {
 // Peers: students (share screen) and instructors (view + chat). The server is
 // a dumb relay — it assigns ids, tracks a roster, and forwards signal/chat
 // messages. WebRTC negotiation logic lives in the clients.
-// Prefer a real Tailscale-issued cert (no browser warning on the tailnet) if present;
-// otherwise fall back to the auto-generated self-signed one.
+// Prefer a real Tailscale-issued cert (no browser warning on the tailnet) if present
+// and unexpired; otherwise fall back to the auto-generated self-signed one.
 function pickCert() {
   const tsCert = path.join(CERT_DIR, 'ts.crt'), tsKey = path.join(CERT_DIR, 'ts.key');
   if (fs.existsSync(tsCert) && fs.existsSync(tsKey)) {
-    console.log('Using Tailscale HTTPS cert — no browser warning over the tailnet.');
-    return { cert: tsCert, key: tsKey };
+    if (certUnexpired(tsCert)) {
+      console.log('Using Tailscale HTTPS cert — no browser warning over the tailnet.');
+      return { cert: tsCert, key: tsKey };
+    }
+    console.log('WARNING: the Tailscale cert in certs/ts.crt has expired — falling back to the');
+    console.log('self-signed cert (students will see a click-through warning). Renew it with');
+    console.log('scripts/renew-cert.sh or `tailscale cert` for your tailnet hostname.');
   }
   return ensureCert();
 }
@@ -535,14 +566,23 @@ const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFile
 const wss = new WebSocketServer({ server });
 
 let nextId = 1;
-const peers = new Map(); // id -> { ws, role, name, sharing }
+const peers = new Map(); // id -> { ws, role, name, sharing, canShare }
+
+// Display label for the roster/chat: when two connected peers share a name,
+// suffix with #id so the instructor can tell their tiles apart.
+function labelOf(id, p) {
+  for (const [oid, op] of peers) if (oid !== id && op.name === p.name) return `${p.name} #${id}`;
+  return p.name;
+}
 
 function send(ws, msg) { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); }
 function broadcast(msg, filter = () => true) {
   for (const p of peers.values()) if (filter(p)) send(p.ws, msg);
 }
 function rosterOf() {
-  return [...peers.entries()].map(([id, p]) => ({ id, role: p.role, name: p.name, sharing: p.sharing }));
+  return [...peers.entries()].map(([id, p]) => ({
+    id, role: p.role, name: p.name, label: labelOf(id, p), sharing: p.sharing, canShare: !!p.canShare,
+  }));
 }
 function pushRoster() {
   // Instructors get the full roster so they can render a tile per student.
@@ -570,9 +610,16 @@ wss.on('connection', (ws, req) => {
         return;
       }
       id = nextId++;
-      peers.set(id, { ws, role, name: (msg.name || 'anon').slice(0, 40), sharing: false });
+      peers.set(id, {
+        ws, role,
+        name: (msg.name || 'anon').slice(0, 40),
+        sharing: false,
+        // Client-reported capability (getDisplayMedia present?). Lets the
+        // console distinguish "phone that cannot share" from "not sharing yet".
+        canShare: msg.canShare === true,
+      });
       send(ws, { type: 'welcome', id, peers: rosterOf() });
-      broadcast({ type: 'peer-joined', id, role: peers.get(id).role, name: peers.get(id).name }, (p) => p.ws !== ws);
+      broadcast({ type: 'peer-joined', id, role: peers.get(id).role, name: peers.get(id).name, label: labelOf(id, peers.get(id)) }, (p) => p.ws !== ws);
       pushRoster();
       return;
     }
@@ -592,13 +639,27 @@ wss.on('connection', (ws, req) => {
         pushRoster();
         break;
       }
+      case 'rename': {
+        const name = String(msg.name || '').trim().slice(0, 40);
+        if (name) { self.name = name; pushRoster(); }
+        break;
+      }
+      case 'ping':
+      case 'request-share': {
+        // Instructor attention signals to one student. Students cannot use
+        // these (a student "pinging" another student would be noise/abuse).
+        if (self.role !== 'instructor') break;
+        const target = peers.get(msg.to);
+        if (target) send(target.ws, { type: msg.type, from: id, name: labelOf(id, self) });
+        break;
+      }
       case 'chat': {
-        broadcast({ type: 'chat', from: id, name: self.name, role: self.role, text: String(msg.text || '').slice(0, 2000) });
+        broadcast({ type: 'chat', from: id, name: labelOf(id, self), role: self.role, text: String(msg.text || '').slice(0, 2000) });
         break;
       }
       case 'status': {
         // e.g. "launched lesson X" — surfaced on the instructor console.
-        broadcast({ type: 'status', from: id, name: self.name, text: String(msg.text || '').slice(0, 200) }, (p) => p.role === 'instructor');
+        broadcast({ type: 'status', from: id, name: labelOf(id, self), text: String(msg.text || '').slice(0, 200) }, (p) => p.role === 'instructor');
         break;
       }
     }
@@ -627,4 +688,25 @@ server.listen(PORT, '0.0.0.0', () => {
   if (!XAI_API_KEY) {
     console.log('  Note: no XAI_API_KEY configured — /grok and /grokc return 503 (local Ollama lessons unaffected).\n');
   }
+  // Prerequisite probe: fail loudly at startup if Ollama is down, instead of
+  // letting every student discover it lesson-by-lesson. Fire-and-forget.
+  (async () => {
+    try {
+      const tags = await new Promise((resolve, reject) => {
+        const r = http.request({ host: OLLAMA_HOST, port: OLLAMA_PORT, path: '/api/tags', timeout: 3000 }, (res) => {
+          let d = '';
+          res.on('data', (c) => { d += c; });
+          res.on('end', () => resolve(d));
+        });
+        r.on('timeout', () => r.destroy(new Error('timeout')));
+        r.on('error', reject);
+        r.end();
+      });
+      const n = (JSON.parse(tags).models || []).length;
+      console.log(`  Ollama reachable at ${OLLAMA_HOST}:${OLLAMA_PORT} (${n} model(s)).\n`);
+    } catch {
+      console.log(`  WARNING: Ollama not reachable at ${OLLAMA_HOST}:${OLLAMA_PORT} — local lessons will fail`);
+      console.log(`  until 'ollama serve' is running there (cloud/Grok lessons unaffected).\n`);
+    }
+  })();
 });

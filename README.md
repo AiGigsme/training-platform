@@ -28,12 +28,21 @@ npm start                # HTTPS on :8443, auto-generates a self-signed cert if 
 - **Students:** `https://<your-host>:8443/`
 - **You (instructor):** `https://<your-host>:8443/console`
 
-The auto-generated cert is self-signed for `localhost`/`127.0.0.1`, so opening
-it via a LAN IP shows the browser's "not secure" warning once — click through
-it; the page is still a secure context afterward, which is what lets
-screen-sharing work. Over a Tailscale hostname you can use a real
-Let's Encrypt cert instead (no warning) — see
-[Remote access](#remote-access--tailscale) below.
+**Two ways to reach it** — pick based on who your students are:
+
+- **Same LAN (quickest):** the auto-generated cert is self-signed (its SANs
+  include this host's hostname and LAN addresses on freshly generated certs —
+  delete `certs/cert.pem` + `certs/key.pem` and restart to regenerate).
+  Browsers show a "not secure" warning once per student — click through it;
+  the page is still a secure context afterward, which is what lets
+  screen-sharing work.
+- **Remote via Tailscale (recommended for anyone not on your Wi-Fi):** use a
+  real Let's Encrypt cert for your tailnet hostname — no warning at all. See
+  [Remote access](#remote-access--tailscale) and
+  [Runs as a service](#runs-as-a-service--auto-renewing-cert-launchd-macos)
+  below. (An expired Tailscale cert is detected at startup and the server
+  falls back to the self-signed cert with a warning, rather than serving a
+  hard-to-bypass expired-cert error.)
 
 **Instructor token:** set `INSTRUCTOR_TOKEN` in `.env` (generate with
 `openssl rand -hex 16`) and open `/console?token=<value>` once — the server

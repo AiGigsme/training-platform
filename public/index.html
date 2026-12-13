@@ -11,6 +11,7 @@
     <div class="card">
       <h1>Join the session</h1>
       <p class="muted">Enter your name so your instructor can find your screen.</p>
+      <label class="sr-only" for="nameInput">Your name</label>
       <input id="nameInput" placeholder="Your name" autocomplete="name" />
       <button class="primary" id="joinBtn">Join</button>
       <p class="muted" style="font-size:12px">Any device works for lessons &amp; chat. Screen sharing usually needs a <b>laptop or desktop</b>, but you're welcome to try from anything.</p>
@@ -38,6 +39,7 @@
           <p class="muted" id="shareWhy">So your instructor can see your work and help you.</p>
           <button class="primary big" id="shareBtn">Share my screen</button>
           <p class="muted" id="shareHint" style="font-size:13px">Your browser will ask which screen or window to share. Pick <b>Entire Screen</b> so everything you do is visible.</p>
+          <video id="selfPreview" class="self-preview" autoplay playsinline muted hidden aria-label="Preview of the screen you are sharing"></video>
           <button class="link" id="skipShare">Skip for now — just browse lessons</button>
         </div>
       </div>
@@ -56,6 +58,7 @@
       <h2>Chat</h2>
       <div class="chat-log" id="chatLog"></div>
       <div class="chat-input">
+        <label class="sr-only" for="chatInput">Chat message</label>
         <input id="chatInput" placeholder="Message…" />
         <button id="sendBtn">Send</button>
       </div>

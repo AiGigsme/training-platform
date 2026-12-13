@@ -11,12 +11,15 @@ let localStream = null;
 const pcs = new Map();        // instructorId -> RTCPeerConnection
 const instructors = new Set();
 
+const canShareScreen = () => !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+
 // --- Join ------------------------------------------------------------------
 function join() {
   if (ws) return; // guard against double-join spawning extra connections
   const name = el('nameInput').value.trim();
   if (!name) { el('nameInput').focus(); return; }
   myName = name;
+  try { localStorage.setItem('tp_name', name); } catch {} // remember across reloads
   gate.hidden = true; app.hidden = false;
   el('youPill').textContent = name;
   connect();
@@ -24,6 +27,8 @@ function join() {
   // We no longer hide the button on mobile — let the device actually try, and
   // report the real outcome (below). Some browsers surprise you.
 }
+// Prefill a remembered name so a reload/revisit is one click, not retyping.
+try { const saved = localStorage.getItem('tp_name'); if (saved) el('nameInput').value = saved; } catch {}
 el('joinBtn').onclick = join;
 el('nameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
 
@@ -31,7 +36,7 @@ el('nameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') join
 let reconnectTimer = null;
 function connect() {
   ws = new WebSocket(`wss://${location.host}`);
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', role: 'student', name: myName }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', role: 'student', name: myName, canShare: canShareScreen() }));
   ws.onerror = () => { try { ws.close(); } catch {} };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
@@ -57,6 +62,15 @@ function connect() {
       case 'chat':
         addChat(msg);
         break;
+      case 'ping':
+        addSystem(`📣 ${msg.name || 'Your instructor'} is trying to get your attention.`);
+        flashAttention();
+        break;
+      case 'request-share':
+        addSystem(`📣 ${msg.name || 'Your instructor'} asked you to share your screen.`);
+        flashAttention();
+        if (!localStream) startShare(); // picker opens; friendly error below if declined
+        break;
     }
   };
   ws.onclose = () => {
@@ -74,12 +88,19 @@ function connect() {
 
 function sendWs(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
 
+// Briefly highlight the share controls so an instructor ping is hard to miss
+// even when the student is looking at the lesson, not the chat.
+function flashAttention() {
+  el('shareBtn').classList.add('attention-pulse');
+  setTimeout(() => el('shareBtn').classList.remove('attention-pulse'), 4000);
+}
+
 // --- Screen sharing --------------------------------------------------------
 async function startShare() {
   if (localStream) return;
   // Try regardless of device. If the API simply isn't there (typical on iOS
   // Safari / Android Chrome), say so plainly instead of guessing beforehand.
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+  if (!canShareScreen()) {
     addSystem("This browser doesn't expose screen capture (getDisplayMedia is undefined) — usually a phone/tablet limitation. Lessons and chat still work; you'll show up on the instructor's console as a connected name.");
     el('shareWhy').textContent = "This browser can't capture its screen — but you're still connected.";
     el('shareHint').hidden = true;
@@ -87,11 +108,19 @@ async function startShare() {
   }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10 }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
   } catch (err) {
-    // Could be the user cancelling the picker, OR the browser refusing outright.
-    const detail = err && err.name ? `${err.name}: ${err.message}` : String(err);
-    addSystem('Screen share didn\'t start — ' + detail + '. Tap "Re-share screen" to try again.');
+    // Map the DOMException to plain language — raw error names ("NotAllowedError:
+    // Permission denied") are a hard stop for a student mid-class. Unknown
+    // errors keep the detail for diagnosability.
+    const code = err && err.name ? err.name : '';
+    const friendly = {
+      NotAllowedError: 'Screen sharing was cancelled or blocked by the browser. Tap "Share my screen" again and pick Entire Screen so your instructor can see the lesson.',
+      AbortError: 'Screen sharing was cancelled. Tap "Share my screen" to try again.',
+      NotFoundError: 'No screen or window was available to share on this device.',
+      NotReadableError: 'Your screen could not be read right now (another app may be capturing it). Wait a moment and try again.',
+    }[code];
+    addSystem(friendly || ('Screen share didn\'t start (' + code + '). Tap "Re-share screen" to try again.'));
     el('reshareBtn').hidden = false;
     return;
   }
@@ -99,9 +128,14 @@ async function startShare() {
   setSharingUI(true);
   sendWs({ type: 'sharing', value: true });
 
+  // Self-preview so the student can confirm they're sharing the right thing.
+  const preview = el('selfPreview');
+  if (preview) { preview.srcObject = stream; preview.hidden = false; }
+
   // If the user stops via the browser's own "Stop sharing" control.
   localStream.getVideoTracks()[0].addEventListener('ended', () => {
     localStream = null;
+    if (preview) { preview.srcObject = null; preview.hidden = true; }
     setSharingUI(false);
     sendWs({ type: 'sharing', value: false });
     for (const [iid, pc] of pcs) { pc.close(); pcs.delete(iid); }

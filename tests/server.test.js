@@ -395,3 +395,93 @@ describe('instructor token gate', () => {
     assert.equal(r.status, 503);
   });
 });
+
+// --- Acceptance-pass helpers ---------------------------------------------------
+function connectClient(port, suffix = '') {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`wss://127.0.0.1:${port}${suffix}`, { rejectUnauthorized: false });
+    const client = {
+      ws,
+      messages: [],
+      waiters: [],
+      send(obj) { ws.send(JSON.stringify(obj)); },
+      waitFor(pred, ms = 4000) {
+        const hit = client.messages.find(pred);
+        if (hit) return Promise.resolve(hit);
+        return new Promise((res, rej) => {
+          const t = setTimeout(() => rej(new Error('waitFor timed out; types=' + JSON.stringify(client.messages.map((m) => m.type)))), ms);
+          client.waiters.push({ pred, res: (v) => { clearTimeout(t); res(v); } });
+        });
+      },
+      async expectSilence(pred, ms = 700) {
+        await new Promise((r) => setTimeout(r, ms));
+        assert.ok(!client.messages.some(pred), 'expected no matching message, got ' + JSON.stringify(client.messages));
+      },
+      close() { try { ws.terminate(); } catch {} },
+    };
+    ws.on('message', (raw) => {
+      let m;
+      try { m = JSON.parse(String(raw)); } catch { return; }
+      client.messages.push(m);
+      client.waiters = client.waiters.filter((w) => { if (w.pred(m)) { w.res(m); return false; } return true; });
+    });
+    ws.on('open', () => resolve(client));
+    ws.on('error', reject);
+  });
+}
+
+async function joinClient(port, joinMsg, suffix = '') {
+  const c = await connectClient(port, suffix);
+  c.send({ type: 'join', ...joinMsg });
+  const welcome = await c.waitFor((m) => m.type === 'welcome');
+  return { c, welcome };
+}
+
+describe('acceptance fixes: roster labels, capability, rename, ping', () => {
+  test('duplicate names get #id labels; canShare is reported', async () => {
+    const s1 = await joinClient(serverA.port, { role: 'student', name: 'Sam', canShare: false });
+    const s2 = await joinClient(serverA.port, { role: 'student', name: 'Sam', canShare: true });
+    const ins = await joinClient(serverA.port, { role: 'instructor', name: 'Teach' });
+    try {
+      const students = ins.welcome.peers.filter((p) => p.role === 'student');
+      const mine = students.filter((p) => [s1.welcome.id, s2.welcome.id].includes(p.id));
+      assert.equal(mine.length, 2);
+      for (const p of mine) assert.match(p.label, /^Sam #\d+$/, `expected disambiguated label, got ${p.label}`);
+      assert.equal(mine.find((p) => p.id === s1.welcome.id).canShare, false);
+      assert.equal(mine.find((p) => p.id === s2.welcome.id).canShare, true);
+    } finally {
+      s1.c.close(); s2.c.close(); ins.c.close();
+    }
+  });
+
+  test('rename updates the roster instructors see', async () => {
+    const ins = await joinClient(serverA.port, { role: 'instructor', name: 'Instructor' });
+    try {
+      ins.c.send({ type: 'rename', name: 'Professor X' });
+      const roster = await ins.c.waitFor(
+        (m) => m.type === 'roster' && m.peers.some((p) => p.id === ins.welcome.id && p.name === 'Professor X')
+      );
+      assert.ok(roster);
+    } finally { ins.c.close(); }
+  });
+
+  test('ping/request-share relay from instructor only', async () => {
+    const ins = await joinClient(serverA.port, { role: 'instructor', name: 'Teach' });
+    const s1 = await joinClient(serverA.port, { role: 'student', name: 'Sam', canShare: true });
+    const s2 = await joinClient(serverA.port, { role: 'student', name: 'Pat', canShare: true });
+    try {
+      ins.c.send({ type: 'ping', to: s1.welcome.id });
+      const ping = await s1.c.waitFor((m) => m.type === 'ping');
+      assert.equal(ping.name, 'Teach');
+
+      ins.c.send({ type: 'request-share', to: s1.welcome.id });
+      await s1.c.waitFor((m) => m.type === 'request-share');
+
+      // A student must not be able to ping another student.
+      s1.c.send({ type: 'ping', to: s2.welcome.id });
+      await s2.c.expectSilence((m) => m.type === 'ping');
+    } finally {
+      ins.c.close(); s1.c.close(); s2.c.close();
+    }
+  });
+});
